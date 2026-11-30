@@ -28,3 +28,6 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## HardwarePro architecture
+- Keep HardwarePro users, credentials, inventory, and activity in device-local IndexedDB through the typed data-access layer; do not connect remote business-data services so core workflows remain offline-capable.
