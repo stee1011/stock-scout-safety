@@ -14,6 +14,8 @@ export type ItemCategory =
 
 export type ItemUnit = "pieces" | "bags" | "kg" | "litres" | "boxes" | "metres";
 
+export type MovementType = "in" | "out" | "adjust";
+
 export interface InventoryItem {
   id: string;
   name: string;
@@ -24,6 +26,7 @@ export interface InventoryItem {
   costPrice: number;
   sellingPrice: number;
   quantity: number;
+  openingQuantity: number;
   reorderLevel: number;
   supplier: string;
   shelfLocation: string;
@@ -51,8 +54,9 @@ export interface StockMovement {
   itemId: string;
   itemName: string;
   sku: string;
-  type: "in" | "out";
+  type: MovementType;
   quantity: number;
+  unitCost: number;
   unitPrice: number;
   total: number;
   counterparty: string;
@@ -61,6 +65,9 @@ export interface StockMovement {
   userId: string;
   userName: string;
   createdAt: string;
+  reason?: string;
+  voided?: boolean;
+  voidOf?: string;
 }
 
 export interface AuditEntry {
@@ -82,6 +89,13 @@ export interface OwnerMessage {
   createdAt: string;
   createdBy: string;
   createdByName: string;
+  sentAt?: string;
+}
+
+export interface ImportedDocument {
+  id: string;
+  importedAt: string;
+  source: string;
 }
 
 export interface AppSettings {
@@ -91,8 +105,15 @@ export interface AppSettings {
   currency: string;
   categories: string[];
   darkMode: boolean;
-  alertsEnabled: boolean;
+  alertsEnabled: true | false;
   lastBackupAt: string;
+  lastEntriesExportAt: string;
+  largeSaleThreshold: number;
+  alertLowStock: boolean;
+  alertOutOfStock: boolean;
+  alertLargeSale: boolean;
+  alertDailySummary: boolean;
+  alertWeeklySummary: boolean;
 }
 
 export interface LocalStoreData {
@@ -102,16 +123,18 @@ export interface LocalStoreData {
   audit: AuditEntry[];
   messages: OwnerMessage[];
   settings: AppSettings;
+  importedDocuments: ImportedDocument[];
 }
 
 export interface MovementInput {
   itemId: string;
-  type: "in" | "out";
+  type: MovementType;
   quantity: number;
   unitPrice: number;
   counterparty: string;
   reference: string;
   date: string;
+  reason?: string;
 }
 
 export type AppSection =
@@ -119,6 +142,7 @@ export type AppSection =
   | "inventory"
   | "stock-in"
   | "stock-out"
+  | "adjustments"
   | "transactions"
   | "reports"
   | "messages"
@@ -126,6 +150,7 @@ export type AppSection =
   | "labels"
   | "users"
   | "audit"
+  | "exchange"
   | "settings"
   | "scan"
   | "item";
@@ -135,4 +160,29 @@ export interface BackupFile {
   version: 1;
   exportedAt: string;
   data: LocalStoreData;
+}
+
+export interface ExchangeFile {
+  app: "HardwarePro";
+  kind: "entries";
+  version: 1;
+  exportedAt: string;
+  checksum: string;
+  items: InventoryItem[];
+  movements: StockMovement[];
+}
+
+export interface ItemConflict {
+  incoming: InventoryItem;
+  existing: InventoryItem;
+}
+
+export interface WorkerImportPreview {
+  file: ExchangeFile;
+  newItems: InventoryItem[];
+  conflicts: ItemConflict[];
+  movements: StockMovement[];
+  alreadyImported: number;
+  receivedQty: number;
+  soldQty: number;
 }

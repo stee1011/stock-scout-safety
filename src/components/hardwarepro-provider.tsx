@@ -5,8 +5,10 @@ import {
   findLocalUser,
   initializeLocalStore,
   loadLocalStore,
+  replaceLocalStore,
   updateLocalPassword,
 } from "@/db/hardwarepro";
+import { attachSnapshotFlushListeners, latestSnapshot, restoreLatestSnapshot } from "@/db/snapshots";
 import type { LocalStoreData, LocalUser } from "@/db/types";
 import { newSessionToken } from "@/lib/local-auth";
 
@@ -31,6 +33,8 @@ interface HardwareProContextValue {
   changePassword: (password: string) => Promise<void>;
   restoreSessionUser: (userId: string) => Promise<void>;
   setLocalError: (message: string | null) => void;
+  hasSnapshot: boolean;
+  restoreFromSnapshot: () => Promise<boolean>;
 }
 
 const emptyData: LocalStoreData = {
@@ -38,18 +42,26 @@ const emptyData: LocalStoreData = {
   users: [],
   movements: [],
   audit: [],
-  messages: [],
-  settings: {
-    id: "main",
-    companyName: "HardwarePro",
-    ownerPhone: "",
-    currency: "KES",
-    categories: [],
-    darkMode: false,
-    alertsEnabled: true,
-    lastBackupAt: "",
-  },
-};
+    messages: [],
+    importedDocuments: [],
+    settings: {
+      id: "main",
+      companyName: "HardwarePro",
+      ownerPhone: "",
+      currency: "KES",
+      categories: [],
+      darkMode: false,
+      alertsEnabled: true,
+      lastBackupAt: "",
+      lastEntriesExportAt: "",
+      largeSaleThreshold: 2000000,
+      alertLowStock: true,
+      alertOutOfStock: true,
+      alertLargeSale: true,
+      alertDailySummary: true,
+      alertWeeklySummary: true,
+    },
+  };
 
 const HardwareProContext = createContext<HardwareProContextValue | null>(null);
 
@@ -82,6 +94,7 @@ export function HardwareProProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
+  const [hasSnapshot, setHasSnapshot] = useState(false);
 
   const refresh = useCallback(async () => {
     const currentData = await loadLocalStore();
@@ -116,6 +129,7 @@ export function HardwareProProvider({ children }: { children: ReactNode }) {
         const currentData = await loadLocalStore();
         if (!active) return;
         setData(currentData);
+        setHasSnapshot(Boolean(await latestSnapshot()));
         const session = parseSession();
         if (session && Date.now() - session.lastActivity < SESSION_TIMEOUT) {
           const currentUser = currentData.users.find((candidate) => candidate.id === session.userId);
@@ -133,7 +147,10 @@ export function HardwareProProvider({ children }: { children: ReactNode }) {
           setStoragePersisted(false);
         }
       } catch {
-        if (active) setError("The local inventory could not be opened. Restore a valid backup to continue.");
+        if (active) {
+          setHasSnapshot(Boolean(await latestSnapshot()));
+          setError("The local inventory could not be opened. Restore the latest snapshot or a backup file to continue.");
+        }
       } finally {
         if (active) setReady(true);
       }
@@ -142,6 +159,12 @@ export function HardwareProProvider({ children }: { children: ReactNode }) {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", data.settings.darkMode);
+  }, [data.settings.darkMode]);
+
+  useEffect(() => attachSnapshotFlushListeners(), []);
 
   useEffect(() => {
     if (!user) return;
@@ -175,6 +198,14 @@ export function HardwareProProvider({ children }: { children: ReactNode }) {
     return true;
   }, []);
 
+  const restoreFromSnapshot = useCallback(async () => {
+    const restored = await restoreLatestSnapshot(replaceLocalStore);
+    if (!restored) return false;
+    await refresh();
+    setError(null);
+    return true;
+  }, [refresh]);
+
   const changePassword = useCallback(async (password: string) => {
     if (!user) throw new Error("Sign in again before changing your password.");
     const updatedUser = await updateLocalPassword(user.id, password);
@@ -195,8 +226,10 @@ export function HardwareProProvider({ children }: { children: ReactNode }) {
       changePassword,
       restoreSessionUser,
       setLocalError: setError,
+      hasSnapshot,
+      restoreFromSnapshot,
     }),
-    [data, user, ready, error, storagePersisted, refresh, signIn, signOut, changePassword, restoreSessionUser],
+    [data, user, ready, error, storagePersisted, refresh, signIn, signOut, changePassword, restoreSessionUser, hasSnapshot, restoreFromSnapshot],
   );
 
   return <HardwareProContext.Provider value={value}>{children}</HardwareProContext.Provider>;

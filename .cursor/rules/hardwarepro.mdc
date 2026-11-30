@@ -1,0 +1,17 @@
+---
+description: HardwarePro offline inventory project rules
+alwaysApply: true
+---
+
+# PROJECT RULES
+
+- TypeScript strict mode. No `any`, no `@ts-ignore`. Zero compile errors, lint errors, or console errors.
+- NO EMOJIS anywhere: UI, toasts, seed data, notifications, exports, printed labels, WhatsApp templates, comments, commit messages. Icons come only from lucide-react. `npm run check:emoji` must fail on any match in /src and /public.
+- Formal, concise, business-appropriate wording everywhere ("Stock received successfully").
+- No SQL or Dexie calls inside components. All data access goes through typed repository functions in /src/db.
+- Money is stored as integer minor units (cents) and formatted only at display time. Quantities are rounded to 3 decimal places.
+- Every multi-step write runs in a single Dexie transaction.
+- Zero runtime network dependencies: no CDNs, no Google Fonts (use @fontsource/inter), no remote images, no analytics. Every library is bundled.
+- Every form is validated with Zod, with inline error messages. Every async path has try/catch and a user-friendly message. Never show raw errors.
+- Keep TanStack Start file routing. Keep device-local IndexedDB through Dexie. Do not connect remote business-data services.
+- Write unit tests (Vitest) for the repository layer, stock calculations, money math, permission checks, and report totals.

@@ -1,23 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
+import { AppWorkspace, LoadingScreen } from "@/components/hardwarepro/app-workspace";
+import { LoginScreen, PasswordChangeScreen } from "@/components/hardwarepro/login-screen";
+import { useHardwarePro } from "@/components/hardwarepro-provider";
+import { pageHead } from "@/lib/route-meta";
+
 export const Route = createFileRoute("/")({
+  head: () => pageHead("Workspace", "Offline-ready inventory management for HardwarePro."),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
 function Index() {
-  return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
-  );
+  const { ready, user } = useHardwarePro();
+  if (!ready) return <LoadingScreen />;
+  if (!user) return <LoginScreen />;
+  if (user.mustChangePassword) return <PasswordChangeScreen />;
+  return <AppWorkspace />;
 }

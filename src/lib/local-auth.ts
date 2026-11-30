@@ -2,6 +2,18 @@ import type { LocalUser, UserRole } from "@/db/types";
 
 const PBKDF2_ITERATIONS = 120_000;
 
+const WORKER_SECTIONS = [
+  "dashboard",
+  "inventory",
+  "stock-in",
+  "stock-out",
+  "transactions",
+  "reports",
+  "messages",
+  "scan",
+  "item",
+];
+
 function encodeBytes(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -66,9 +78,7 @@ export function newSessionToken(): string {
 
 export function canAccessSection(role: UserRole, section: string): boolean {
   if (role === "admin") return true;
-  return ["dashboard", "inventory", "stock-in", "stock-out", "transactions", "reports", "messages", "scan", "item"].includes(
-    section,
-  );
+  return WORKER_SECTIONS.includes(section);
 }
 
 export function canViewCosts(role: UserRole): boolean {
@@ -82,5 +92,13 @@ export function isSensitiveMovementVisible(role: UserRole, movementUserId: strin
 export function stockOutError(available: number, requested: number): string | null {
   if (!Number.isFinite(requested) || requested <= 0) return "Enter a quantity greater than zero.";
   if (requested > available) return `Only ${available} units are available.`;
+  return null;
+}
+
+export function passwordPolicyError(password: string): string | null {
+  if (password.length < 8) return "Use at least eight characters.";
+  if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password)) {
+    return "Include upper-case, lower-case, and numeric characters.";
+  }
   return null;
 }

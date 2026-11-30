@@ -1,9 +1,15 @@
 import Dexie, { type Table } from "dexie";
 
+import { sha256Hex } from "@/lib/checksum";
 import { hashPassword } from "@/lib/local-auth";
+import { lineTotalMinor, roundQuantity, toMinorUnits, weightedAverageCost } from "@/lib/money";
+import { ledgerQuantity } from "@/lib/reports";
+import { queueSnapshot, registerSnapshotLoader } from "@/db/snapshots";
 import type {
   AppSettings,
   BackupFile,
+  ExchangeFile,
+  ImportedDocument,
   InventoryItem,
   LocalStoreData,
   LocalUser,
@@ -11,6 +17,7 @@ import type {
   OwnerMessage,
   StockMovement,
   AuditEntry,
+  WorkerImportPreview,
 } from "@/db/types";
 
 interface SchemaVersion {
@@ -26,6 +33,7 @@ class HardwareDatabase extends Dexie {
   declare messages: Table<OwnerMessage, string>;
   declare settings: Table<AppSettings, string>;
   declare schemaVersions: Table<SchemaVersion, number>;
+  declare importedDocuments: Table<ImportedDocument, string>;
 
   constructor() {
     super("hardwarepro-device-store");
@@ -38,6 +46,16 @@ class HardwareDatabase extends Dexie {
       settings: "id",
       schemaVersions: "version,appliedAt",
     });
+    this.version(2).stores({
+      items: "id,&sku,&barcode,name,category,quantity,archived,updatedAt",
+      users: "id,&username,role,active",
+      movements: "id,itemId,type,date,userId,createdAt",
+      audit: "id,entity,actorId,createdAt",
+      messages: "id,status,createdAt,createdBy",
+      settings: "id",
+      schemaVersions: "version,appliedAt",
+      importedDocuments: "id,importedAt",
+    });
   }
 }
 
@@ -46,6 +64,10 @@ let database: HardwareDatabase | undefined;
 function getDatabase(): HardwareDatabase {
   if (!database) database = new HardwareDatabase();
   return database;
+}
+
+function persistSnapshot(): void {
+  queueSnapshot();
 }
 
 function nowIso(): string {
@@ -72,7 +94,7 @@ function makeAudit(
   };
 }
 
-const defaultSettings: AppSettings = {
+export const defaultSettings: AppSettings = {
   id: "main",
   companyName: "HardwarePro",
   ownerPhone: "",
@@ -91,11 +113,39 @@ const defaultSettings: AppSettings = {
   darkMode: false,
   alertsEnabled: true,
   lastBackupAt: "",
+  lastEntriesExportAt: "",
+  largeSaleThreshold: toMinorUnits(20000),
+  alertLowStock: true,
+  alertOutOfStock: true,
+  alertLargeSale: true,
+  alertDailySummary: true,
+  alertWeeklySummary: true,
 };
+
+function mergeSettings(value: AppSettings | undefined): AppSettings {
+  return { ...defaultSettings, ...value, id: "main" };
+}
+
+function normalizeItem(item: InventoryItem): InventoryItem {
+  return {
+    ...item,
+    openingQuantity: item.openingQuantity ?? item.quantity,
+    quantity: roundQuantity(item.quantity),
+  };
+}
+
+function normalizeMovement(movement: StockMovement): StockMovement {
+  return {
+    ...movement,
+    unitCost: movement.unitCost ?? 0,
+    quantity: roundQuantity(movement.quantity),
+  };
+}
 
 async function seedInitialData(db: HardwareDatabase): Promise<void> {
   const timestamp = nowIso();
-  const initialPassword = await hashPassword("Admin@123");
+  const adminPassword = await hashPassword("Admin@123");
+  const workerPassword = await hashPassword("Worker@123");
   const items: InventoryItem[] = [
     {
       id: "item-hammer",
@@ -104,9 +154,10 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
       barcode: "HP100100001",
       category: "Tools",
       unit: "pieces",
-      costPrice: 740,
-      sellingPrice: 1050,
-      quantity: 24,
+      costPrice: toMinorUnits(740),
+      sellingPrice: toMinorUnits(1050),
+      quantity: 20,
+      openingQuantity: 24,
       reorderLevel: 8,
       supplier: "Builders Supply Co.",
       shelfLocation: "A-01",
@@ -122,9 +173,10 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
       barcode: "HP100100002",
       category: "Cement and Concrete",
       unit: "bags",
-      costPrice: 690,
-      sellingPrice: 850,
-      quantity: 42,
+      costPrice: toMinorUnits(690),
+      sellingPrice: toMinorUnits(850),
+      quantity: 92,
+      openingQuantity: 42,
       reorderLevel: 20,
       supplier: "Eastland Cement",
       shelfLocation: "Yard-02",
@@ -140,9 +192,10 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
       barcode: "HP100100003",
       category: "Nails and Fasteners",
       unit: "boxes",
-      costPrice: 380,
-      sellingPrice: 520,
+      costPrice: toMinorUnits(380),
+      sellingPrice: toMinorUnits(520),
       quantity: 6,
+      openingQuantity: 6,
       reorderLevel: 10,
       supplier: "Metro Fasteners",
       shelfLocation: "B-04",
@@ -158,9 +211,10 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
       barcode: "HP100100004",
       category: "Paint",
       unit: "litres",
-      costPrice: 420,
-      sellingPrice: 580,
+      costPrice: toMinorUnits(420),
+      sellingPrice: toMinorUnits(580),
       quantity: 120,
+      openingQuantity: 120,
       reorderLevel: 40,
       supplier: "Colorcraft Kenya",
       shelfLocation: "C-02",
@@ -176,9 +230,10 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
       barcode: "HP100100005",
       category: "Plumbing",
       unit: "pieces",
-      costPrice: 320,
-      sellingPrice: 450,
+      costPrice: toMinorUnits(320),
+      sellingPrice: toMinorUnits(450),
       quantity: 0,
+      openingQuantity: 0,
       reorderLevel: 12,
       supplier: "Pipe and Fitting Depot",
       shelfLocation: "Yard-05",
@@ -193,10 +248,21 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
     username: "admin",
     displayName: "Store Administrator",
     role: "admin",
-    passwordHash: initialPassword.hash,
-    passwordSalt: initialPassword.salt,
+    passwordHash: adminPassword.hash,
+    passwordSalt: adminPassword.salt,
     active: true,
     mustChangePassword: true,
+    createdAt: timestamp,
+  };
+  const worker: LocalUser = {
+    id: "user-worker",
+    username: "worker",
+    displayName: "Counter Staff",
+    role: "worker",
+    passwordHash: workerPassword.hash,
+    passwordSalt: workerPassword.salt,
+    active: true,
+    mustChangePassword: false,
     createdAt: timestamp,
   };
   const sampleMovements: StockMovement[] = [
@@ -207,8 +273,9 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
       sku: "HWP-0002",
       type: "in",
       quantity: 50,
-      unitPrice: 690,
-      total: 34500,
+      unitCost: toMinorUnits(690),
+      unitPrice: toMinorUnits(690),
+      total: lineTotalMinor(50, toMinorUnits(690)),
       counterparty: "Eastland Cement",
       reference: "DEMO-PO-001",
       date: timestamp,
@@ -223,8 +290,9 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
       sku: "HWP-0001",
       type: "out",
       quantity: 4,
-      unitPrice: 1050,
-      total: 4200,
+      unitCost: toMinorUnits(740),
+      unitPrice: toMinorUnits(1050),
+      total: lineTotalMinor(4, toMinorUnits(1050)),
       counterparty: "Walk-in customers",
       reference: "DEMO-SALE-001",
       date: timestamp,
@@ -236,16 +304,16 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
 
   await db.transaction(
     "rw",
-    [db.items, db.users, db.movements, db.audit, db.messages, db.settings, db.schemaVersions],
+    [db.items, db.users, db.movements, db.audit, db.messages, db.settings, db.schemaVersions, db.importedDocuments],
     async () => {
       await db.items.bulkAdd(items);
-      await db.users.add(admin);
+      await db.users.bulkAdd([admin, worker]);
       await db.movements.bulkAdd(sampleMovements);
       await db.settings.add(defaultSettings);
       await db.audit.add(
         makeAudit("user-admin", "Store Administrator", "Seeded", "database", "initial", "Initial demonstration inventory created."),
       );
-      await db.schemaVersions.add({ version: 1, appliedAt: timestamp });
+      await db.schemaVersions.add({ version: 2, appliedAt: timestamp });
     },
   );
 }
@@ -253,29 +321,35 @@ async function seedInitialData(db: HardwareDatabase): Promise<void> {
 export async function initializeLocalStore(): Promise<void> {
   const db = getDatabase();
   await db.open();
+  registerSnapshotLoader(loadLocalStore);
   if ((await db.users.count()) === 0) {
     await seedInitialData(db);
+    persistSnapshot();
   }
-  if (!(await db.settings.get("main"))) await db.settings.put(defaultSettings);
+  const current = await db.settings.get("main");
+  if (!current) await db.settings.put(defaultSettings);
+  else await db.settings.put(mergeSettings(current));
 }
 
 export async function loadLocalStore(): Promise<LocalStoreData> {
   const db = getDatabase();
-  const [items, users, movements, audit, messages, settings] = await Promise.all([
+  const [items, users, movements, audit, messages, settings, importedDocuments] = await Promise.all([
     db.items.toArray(),
     db.users.toArray(),
     db.movements.toArray(),
     db.audit.toArray(),
     db.messages.toArray(),
     db.settings.get("main"),
+    db.importedDocuments.toArray(),
   ]);
   return {
-    items: items.sort((a, b) => a.name.localeCompare(b.name)),
+    items: items.map(normalizeItem).sort((a, b) => a.name.localeCompare(b.name)),
     users: users.sort((a, b) => a.displayName.localeCompare(b.displayName)),
-    movements: movements.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    movements: movements.map(normalizeMovement).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     audit: audit.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     messages: messages.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    settings: settings ?? defaultSettings,
+    settings: mergeSettings(settings),
+    importedDocuments,
   };
 }
 
@@ -301,24 +375,26 @@ export async function updateLocalPassword(userId: string, password: string): Pro
     await db.users.put(updated);
     await db.audit.add(makeAudit(user.id, user.displayName, "Password changed", "user", user.id, "Account password updated."));
   });
+  persistSnapshot();
   return updated;
 }
 
 export async function saveInventoryItem(
-  input: Omit<InventoryItem, "id" | "createdAt" | "updatedAt" | "archived" | "sku"> & {
+  input: Omit<InventoryItem, "id" | "createdAt" | "updatedAt" | "archived" | "sku" | "openingQuantity"> & {
     id?: string;
     sku?: string;
+    openingQuantity?: number;
   },
   actor: Pick<LocalUser, "id" | "displayName">,
-): Promise<void> {
+): Promise<InventoryItem> {
   const db = getDatabase();
-  await db.transaction("rw", [db.items, db.audit], async () => {
+  const saved = await db.transaction("rw", [db.items, db.audit], async () => {
     const activeItems = await db.items.filter((item) => !item.archived).toArray();
     const duplicate = activeItems.find((item) => {
       if (item.id === input.id) return false;
       return (
         item.name.trim().toLocaleLowerCase() === input.name.trim().toLocaleLowerCase() ||
-        item.sku.trim().toLocaleLowerCase() === (input.sku ?? "").trim().toLocaleLowerCase() ||
+        Boolean(input.sku && item.sku.trim().toLocaleLowerCase() === input.sku.trim().toLocaleLowerCase()) ||
         Boolean(input.barcode && item.barcode?.trim() === input.barcode.trim())
       );
     });
@@ -334,20 +410,37 @@ export async function saveInventoryItem(
     }
     const previous = input.id ? await db.items.get(input.id) : undefined;
     const timestamp = nowIso();
-    const { id: _inputId, ...itemFields } = input;
+    const quantity = roundQuantity(input.quantity);
     const item: InventoryItem = {
-      ...itemFields,
+      name: input.name,
+      category: input.category,
+      unit: input.unit,
+      costPrice: input.costPrice,
+      sellingPrice: input.sellingPrice,
+      quantity,
+      reorderLevel: input.reorderLevel,
+      supplier: input.supplier,
+      shelfLocation: input.shelfLocation,
+      notes: input.notes,
       sku,
       id: input.id ?? crypto.randomUUID(),
       createdAt: previous?.createdAt ?? timestamp,
       updatedAt: timestamp,
       archived: previous?.archived ?? false,
+      openingQuantity: previous?.openingQuantity ?? input.openingQuantity ?? quantity,
     };
+    const barcode = input.barcode ?? previous?.barcode;
+    if (barcode) item.barcode = barcode;
+    if (input.photo) item.photo = input.photo;
+    else if (previous?.photo) item.photo = previous.photo;
     await db.items.put(item);
     await db.audit.add(
       makeAudit(actor.id, actor.displayName, previous ? "Item updated" : "Item added", "item", item.id, item.name),
     );
+    return item;
   });
+  persistSnapshot();
+  return saved;
 }
 
 export async function archiveInventoryItem(
@@ -361,39 +454,64 @@ export async function archiveInventoryItem(
     await db.items.put({ ...item, archived: true, updatedAt: nowIso() });
     await db.audit.add(makeAudit(actor.id, actor.displayName, "Item archived", "item", itemId, item.name));
   });
+  persistSnapshot();
 }
 
 export async function recordStockMovements(
   inputs: MovementInput[],
-  actor: Pick<LocalUser, "id" | "displayName">,
-): Promise<void> {
+  actor: Pick<LocalUser, "id" | "displayName" | "role">,
+): Promise<StockMovement[]> {
   if (inputs.length === 0) throw new Error("Add at least one item before saving.");
+  if (actor.role !== "admin" && inputs.some((input) => input.type === "adjust")) {
+    throw new Error("Adjustments can only be recorded by an administrator.");
+  }
   const db = getDatabase();
-  await db.transaction("rw", [db.items, db.movements, db.audit], async () => {
-    const changes: Array<{ item: InventoryItem; movement: StockMovement }> = [];
+  const recorded = await db.transaction("rw", [db.items, db.movements, db.audit], async () => {
+    const recorded: StockMovement[] = [];
     for (const input of inputs) {
       const item = await db.items.get(input.itemId);
       if (!item || item.archived) throw new Error("One of the selected items is no longer available.");
-      if (!Number.isFinite(input.quantity) || input.quantity <= 0) {
+      const quantity = roundQuantity(input.quantity);
+      if (!Number.isFinite(quantity) || quantity === 0) {
+        throw new Error("Enter a quantity other than zero for every item.");
+      }
+      if (input.type !== "adjust" && quantity <= 0) {
         throw new Error("Enter a quantity greater than zero for every item.");
       }
-      if (input.type === "out" && input.quantity > item.quantity) {
+      if (input.type === "out" && quantity > item.quantity) {
         throw new Error(`${item.name}: only ${item.quantity} ${item.unit} available.`);
+      }
+      if (input.type === "adjust" && !input.reason?.trim()) {
+        throw new Error("Enter a reason for every stock adjustment.");
       }
       if (!Number.isFinite(input.unitPrice) || input.unitPrice < 0) {
         throw new Error("Enter a valid unit price for every item.");
       }
-      const quantity = input.type === "in" ? item.quantity + input.quantity : item.quantity - input.quantity;
-      const updatedItem = { ...item, quantity, updatedAt: nowIso() };
+      const delta =
+        input.type === "out" ? -quantity : input.type === "in" ? quantity : quantity;
+      if (item.quantity + delta < 0) {
+        throw new Error(`${item.name}: this movement would reduce stock below zero.`);
+      }
+      const unitCost = input.type === "in" ? input.unitPrice : item.costPrice;
+      const unitPrice = input.type === "out" ? input.unitPrice : input.type === "in" ? input.unitPrice : item.costPrice;
+      const nextCost =
+        input.type === "in" ? weightedAverageCost(item.quantity, item.costPrice, quantity, input.unitPrice) : item.costPrice;
+      const updatedItem: InventoryItem = {
+        ...item,
+        quantity: roundQuantity(item.quantity + delta),
+        costPrice: nextCost,
+        updatedAt: nowIso(),
+      };
       const movement: StockMovement = {
         id: crypto.randomUUID(),
         itemId: item.id,
         itemName: item.name,
         sku: item.sku,
         type: input.type,
-        quantity: input.quantity,
-        unitPrice: input.unitPrice,
-        total: input.quantity * input.unitPrice,
+        quantity: input.type === "adjust" ? quantity : Math.abs(quantity),
+        unitCost,
+        unitPrice,
+        total: lineTotalMinor(Math.abs(quantity), input.type === "out" ? unitPrice : unitCost),
         counterparty: input.counterparty.trim(),
         reference: input.reference.trim(),
         date: input.date,
@@ -401,31 +519,103 @@ export async function recordStockMovements(
         userName: actor.displayName,
         createdAt: nowIso(),
       };
-      changes.push({ item: updatedItem, movement });
-    }
-    for (const change of changes) {
-      await db.items.put(change.item);
-      await db.movements.add(change.movement);
+      if (input.reason?.trim()) movement.reason = input.reason.trim();
+      await db.items.put(updatedItem);
+      await db.movements.add(movement);
       await db.audit.add(
         makeAudit(
           actor.id,
           actor.displayName,
-          change.movement.type === "in" ? "Stock received" : "Stock issued",
+          input.type === "in" ? "Stock received" : input.type === "out" ? "Stock issued" : "Stock adjusted",
           "movement",
-          change.movement.id,
-          `${change.movement.quantity} ${change.item.unit} of ${change.item.name}`,
+          movement.id,
+          `${quantity} ${item.unit} of ${item.name}`,
         ),
       );
+      recorded.push(movement);
     }
+    return recorded;
   });
+  persistSnapshot();
+  return recorded;
+}
+
+export async function voidStockMovement(
+  movementId: string,
+  actor: Pick<LocalUser, "id" | "displayName" | "role">,
+): Promise<void> {
+  if (actor.role !== "admin") throw new Error("Only an administrator can void a posted document.");
+  const db = getDatabase();
+  await db.transaction("rw", [db.items, db.movements, db.audit], async () => {
+    const movement = await db.movements.get(movementId);
+    if (!movement) throw new Error("The transaction could not be found.");
+    if (movement.voided) throw new Error("This transaction has already been voided.");
+    const item = await db.items.get(movement.itemId);
+    if (!item) throw new Error("The related item could not be found.");
+    const originalDelta =
+      movement.type === "out" ? -Math.abs(movement.quantity) : movement.type === "in" ? Math.abs(movement.quantity) : movement.quantity;
+    const reversalQty = -originalDelta;
+    const nextQty = roundQuantity(item.quantity + reversalQty);
+    if (nextQty < 0) throw new Error("Voiding this transaction would reduce stock below zero.");
+    const reversal: StockMovement = {
+      id: crypto.randomUUID(),
+      itemId: item.id,
+      itemName: item.name,
+      sku: item.sku,
+      type: movement.type,
+      quantity: movement.type === "adjust" ? reversalQty : Math.abs(reversalQty),
+      unitCost: movement.unitCost,
+      unitPrice: movement.unitPrice,
+      total: movement.total,
+      counterparty: movement.counterparty,
+      reference: `VOID-${movement.reference || movement.id.slice(0, 8)}`,
+      date: nowIso(),
+      userId: actor.id,
+      userName: actor.displayName,
+      createdAt: nowIso(),
+      reason: "Reversal of voided document",
+      voidOf: movement.id,
+    };
+    await db.movements.put({ ...movement, voided: true });
+    await db.movements.add(reversal);
+    await db.items.put({ ...item, quantity: nextQty, updatedAt: nowIso() });
+    await db.audit.add(makeAudit(actor.id, actor.displayName, "Transaction voided", "movement", movement.id, item.name));
+  });
+  persistSnapshot();
+}
+
+export async function recalculateStockFromLedger(
+  actor: Pick<LocalUser, "id" | "displayName" | "role">,
+): Promise<number> {
+  if (actor.role !== "admin") throw new Error("Only an administrator can recalculate stock.");
+  const db = getDatabase();
+  const repaired = await db.transaction("rw", [db.items, db.movements, db.audit], async () => {
+    const items = await db.items.toArray();
+    const movements = await db.movements.toArray();
+    let repairedCount = 0;
+    for (const item of items) {
+      const expected = roundQuantity(ledgerQuantity(item, movements));
+      if (expected !== roundQuantity(item.quantity)) {
+        await db.items.put({ ...item, quantity: expected < 0 ? 0 : expected, updatedAt: nowIso() });
+        repairedCount += 1;
+      }
+    }
+    await db.audit.add(
+      makeAudit(actor.id, actor.displayName, "Stock recalculated", "database", "ledger", `${repairedCount} item(s) repaired.`),
+    );
+    return repairedCount;
+  });
+  persistSnapshot();
+  return repaired;
 }
 
 export async function createLocalWorker(
   displayName: string,
   username: string,
   temporaryPassword: string,
-  actor: Pick<LocalUser, "id" | "displayName">,
+  actor: Pick<LocalUser, "id" | "displayName" | "role">,
 ): Promise<void> {
+  if (actor.role !== "admin") throw new Error("Only an administrator can add users.");
   const db = getDatabase();
   const normalizedUsername = username.trim().toLocaleLowerCase();
   if (!displayName.trim() || !normalizedUsername || temporaryPassword.length < 8) {
@@ -451,13 +641,15 @@ export async function createLocalWorker(
     await db.users.add(worker);
     await db.audit.add(makeAudit(actor.id, actor.displayName, "Worker added", "user", id, worker.username));
   });
+  persistSnapshot();
 }
 
 export async function setLocalUserActive(
   userId: string,
   active: boolean,
-  actor: Pick<LocalUser, "id" | "displayName">,
+  actor: Pick<LocalUser, "id" | "displayName" | "role">,
 ): Promise<void> {
+  if (actor.role !== "admin") throw new Error("Only an administrator can change user access.");
   const db = getDatabase();
   const user = await db.users.get(userId);
   if (!user || user.role === "admin") throw new Error("This account cannot be changed here.");
@@ -467,12 +659,14 @@ export async function setLocalUserActive(
       makeAudit(actor.id, actor.displayName, active ? "Worker enabled" : "Worker disabled", "user", user.id, user.username),
     );
   });
+  persistSnapshot();
 }
 
 export async function saveAppSettings(
   settings: AppSettings,
-  actor: Pick<LocalUser, "id" | "displayName">,
+  actor: Pick<LocalUser, "id" | "displayName" | "role">,
 ): Promise<void> {
+  if (actor.role !== "admin") throw new Error("Only an administrator can change settings.");
   const db = getDatabase();
   await db.transaction("rw", [db.settings, db.audit], async () => {
     await db.settings.put(settings);
@@ -480,13 +674,14 @@ export async function saveAppSettings(
       makeAudit(actor.id, actor.displayName, "Settings updated", "settings", settings.id, "Store settings saved."),
     );
   });
+  persistSnapshot();
 }
 
 export async function createOwnerMessage(
   title: string,
   message: string,
   actor: Pick<LocalUser, "id" | "displayName">,
-): Promise<void> {
+): Promise<OwnerMessage> {
   const db = getDatabase();
   const record: OwnerMessage = {
     id: crypto.randomUUID(),
@@ -501,6 +696,8 @@ export async function createOwnerMessage(
     await db.messages.add(record);
     await db.audit.add(makeAudit(actor.id, actor.displayName, "Owner message queued", "message", record.id, title));
   });
+  persistSnapshot();
+  return record;
 }
 
 export async function setOwnerMessageStatus(
@@ -511,12 +708,15 @@ export async function setOwnerMessageStatus(
   const db = getDatabase();
   const message = await db.messages.get(messageId);
   if (!message) throw new Error("The message could not be found.");
+  const updated: OwnerMessage = { ...message, status };
+  if (status === "sent") updated.sentAt = nowIso();
   await db.transaction("rw", [db.messages, db.audit], async () => {
-    await db.messages.put({ ...message, status });
+    await db.messages.put(updated);
     await db.audit.add(
       makeAudit(actor.id, actor.displayName, "Owner message updated", "message", messageId, status),
     );
   });
+  persistSnapshot();
 }
 
 export async function exportLocalBackup(): Promise<BackupFile> {
@@ -541,33 +741,211 @@ export async function importLocalBackup(value: unknown): Promise<void> {
   ) {
     throw new Error("This backup is not a valid HardwarePro backup.");
   }
-  const db = getDatabase();
-  await db.transaction("rw", [db.items, db.users, db.movements, db.audit, db.messages, db.settings], async () => {
-    await Promise.all([
-      db.items.clear(),
-      db.users.clear(),
-      db.movements.clear(),
-      db.audit.clear(),
-      db.messages.clear(),
-      db.settings.clear(),
-    ]);
-    await Promise.all([
-      db.items.bulkPut(data.items),
-      db.users.bulkPut(data.users),
-      db.movements.bulkPut(data.movements),
-      db.audit.bulkPut(data.audit),
-      db.messages.bulkPut(data.messages),
-      db.settings.put(data.settings),
-    ]);
-  });
+  await replaceLocalStore(data);
 }
 
-export async function clearDemoMovements(actor: Pick<LocalUser, "id" | "displayName">): Promise<void> {
+export async function replaceLocalStore(data: LocalStoreData): Promise<void> {
   const db = getDatabase();
-  await db.transaction("rw", [db.movements, db.audit], async () => {
-    await db.movements.clear();
+  await db.transaction(
+    "rw",
+    [db.items, db.users, db.movements, db.audit, db.messages, db.settings, db.importedDocuments],
+    async () => {
+      await Promise.all([
+        db.items.clear(),
+        db.users.clear(),
+        db.movements.clear(),
+        db.audit.clear(),
+        db.messages.clear(),
+        db.settings.clear(),
+        db.importedDocuments.clear(),
+      ]);
+      await Promise.all([
+        db.items.bulkPut(data.items),
+        db.users.bulkPut(data.users),
+        db.movements.bulkPut(data.movements),
+        db.audit.bulkPut(data.audit),
+        db.messages.bulkPut(data.messages),
+        db.settings.put(mergeSettings(data.settings)),
+        data.importedDocuments ? db.importedDocuments.bulkPut(data.importedDocuments) : Promise.resolve(),
+      ]);
+    },
+  );
+  persistSnapshot();
+}
+
+export async function exportWorkerEntries(userId: string): Promise<ExchangeFile> {
+  const data = await loadLocalStore();
+  const since = data.settings.lastEntriesExportAt;
+  const movements = data.movements.filter((movement) => movement.userId === userId && (!since || movement.createdAt > since));
+  const itemIds = new Set(movements.map((movement) => movement.itemId));
+  const items = data.items.filter((item) => itemIds.has(item.id));
+  const payload = { items, movements };
+  const checksum = await sha256Hex(JSON.stringify(payload));
+  return {
+    app: "HardwarePro",
+    kind: "entries",
+    version: 1,
+    exportedAt: nowIso(),
+    checksum,
+    items,
+    movements,
+  };
+}
+
+export async function markEntriesExported(
+  actor: Pick<LocalUser, "id" | "displayName">,
+): Promise<void> {
+  const db = getDatabase();
+  const settings = mergeSettings(await db.settings.get("main"));
+  await db.settings.put({ ...settings, lastEntriesExportAt: nowIso() });
+  await db.audit.add(makeAudit(actor.id, actor.displayName, "Entries exported", "database", "export", "Worker entries exported."));
+  persistSnapshot();
+}
+
+async function parseExchangeFile(value: unknown): Promise<ExchangeFile> {
+  if (!value || typeof value !== "object") throw new Error("The import file is not valid.");
+  const file = value as Partial<ExchangeFile>;
+  if (file.app !== "HardwarePro" || file.kind !== "entries" || file.version !== 1 || !Array.isArray(file.movements) || !Array.isArray(file.items)) {
+    throw new Error("This file is not a valid HardwarePro entries package.");
+  }
+  const checksum = await sha256Hex(JSON.stringify({ items: file.items, movements: file.movements }));
+  if (file.checksum !== checksum) throw new Error("The file checksum does not match. The package may be damaged.");
+  return file as ExchangeFile;
+}
+
+export async function previewWorkerEntries(value: unknown): Promise<WorkerImportPreview> {
+  const file = await parseExchangeFile(value);
+  const db = getDatabase();
+  const newItems: InventoryItem[] = [];
+  const conflicts: WorkerImportPreview["conflicts"] = [];
+  let alreadyImported = 0;
+  for (const incomingItem of file.items) {
+    const existing = await db.items.get(incomingItem.id);
+    if (existing) continue;
+    const skuHit = await db.items.where("sku").equals(incomingItem.sku).first();
+    const barcodeHit = incomingItem.barcode ? await db.items.where("barcode").equals(incomingItem.barcode).first() : undefined;
+    const conflict = skuHit ?? barcodeHit;
+    if (conflict) conflicts.push({ incoming: incomingItem, existing: conflict });
+    else newItems.push(incomingItem);
+  }
+  for (const movement of file.movements) {
+    if ((await db.importedDocuments.get(movement.id)) || (await db.movements.get(movement.id))) alreadyImported += 1;
+  }
+  return {
+    file,
+    newItems,
+    conflicts,
+    movements: file.movements,
+    alreadyImported,
+    receivedQty: file.movements.filter((movement) => movement.type === "in").reduce((sum, movement) => sum + movement.quantity, 0),
+    soldQty: file.movements.filter((movement) => movement.type === "out").reduce((sum, movement) => sum + movement.quantity, 0),
+  };
+}
+
+export async function importWorkerEntries(
+  value: unknown,
+  actor: Pick<LocalUser, "id" | "displayName" | "role">,
+  resolutions: Record<string, string> = {},
+): Promise<{ imported: number; skipped: number }> {
+  if (actor.role !== "admin") throw new Error("Only an administrator can import entries.");
+  const file = await parseExchangeFile(value);
+  const db = getDatabase();
+  const result = await db.transaction("rw", [db.items, db.movements, db.importedDocuments, db.audit], async () => {
+    let imported = 0;
+    let skipped = 0;
+    const itemMap = new Map<string, string>();
+    for (const incomingItem of file.items) {
+      const existing = await db.items.get(incomingItem.id);
+      if (existing) {
+        itemMap.set(incomingItem.id, existing.id);
+        continue;
+      }
+      const mapped = resolutions[incomingItem.id];
+      if (mapped) {
+        itemMap.set(incomingItem.id, mapped);
+        continue;
+      }
+      const skuHit = await db.items.where("sku").equals(incomingItem.sku).first();
+      const barcodeHit = incomingItem.barcode ? await db.items.where("barcode").equals(incomingItem.barcode).first() : undefined;
+      if (skuHit || barcodeHit) {
+        await db.audit.add(
+          makeAudit(actor.id, actor.displayName, "Item conflict skipped", "item", incomingItem.id, incomingItem.name),
+        );
+        continue;
+      }
+      await db.items.put(incomingItem);
+      itemMap.set(incomingItem.id, incomingItem.id);
+    }
+    for (const movement of file.movements) {
+      if (await db.importedDocuments.get(movement.id)) {
+        skipped += 1;
+        continue;
+      }
+      if (await db.movements.get(movement.id)) {
+        await db.importedDocuments.put({ id: movement.id, importedAt: nowIso(), source: "hwp" });
+        skipped += 1;
+        continue;
+      }
+      const mappedId = itemMap.get(movement.itemId) ?? movement.itemId;
+      const item = await db.items.get(mappedId);
+      if (!item) {
+        skipped += 1;
+        continue;
+      }
+      const applied = { ...movement, itemId: item.id, itemName: item.name, sku: item.sku };
+      const delta =
+        applied.type === "out"
+          ? -Math.abs(applied.quantity)
+          : applied.type === "in"
+            ? Math.abs(applied.quantity)
+            : applied.quantity;
+      const nextQty = roundQuantity(item.quantity + delta);
+      if (nextQty < 0) throw new Error(`Import would reduce ${item.name} below available stock.`);
+      await db.movements.put(applied);
+      await db.items.put({ ...item, quantity: nextQty, updatedAt: nowIso() });
+      await db.importedDocuments.put({ id: movement.id, importedAt: nowIso(), source: "hwp" });
+      imported += 1;
+    }
     await db.audit.add(
-      makeAudit(actor.id, actor.displayName, "Demonstration transactions cleared", "database", "demo", "Movement history cleared."),
+      makeAudit(actor.id, actor.displayName, "Entries imported", "database", "import", `${imported} imported, ${skipped} skipped.`),
+    );
+    return { imported, skipped };
+  });
+  persistSnapshot();
+  return result;
+}
+
+export async function clearDemoMovements(actor: Pick<LocalUser, "id" | "displayName" | "role">): Promise<void> {
+  if (actor.role !== "admin") throw new Error("Only an administrator can clear demonstration data.");
+  const db = getDatabase();
+  await db.transaction("rw", [db.items, db.movements, db.audit], async () => {
+    await db.movements.clear();
+    const items = await db.items.toArray();
+    for (const item of items) {
+      await db.items.put({ ...item, quantity: roundQuantity(item.openingQuantity), updatedAt: nowIso() });
+    }
+    await db.audit.add(
+      makeAudit(
+        actor.id,
+        actor.displayName,
+        "Demonstration transactions cleared",
+        "database",
+        "demo",
+        "Movement history cleared and quantities restored to opening stock.",
+      ),
     );
   });
+  persistSnapshot();
+}
+
+export async function findItemByBarcode(barcode: string): Promise<InventoryItem | undefined> {
+  return getDatabase().items.where("barcode").equals(barcode.trim()).first();
+}
+
+export async function resetHardwareDatabaseForTests(): Promise<void> {
+  if (database) {
+    database.close();
+    database = undefined;
+  }
+  await Dexie.delete("hardwarepro-device-store");
 }
