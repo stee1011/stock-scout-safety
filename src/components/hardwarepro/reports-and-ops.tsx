@@ -20,6 +20,7 @@ import {
   exportWorkerEntries,
   importLocalBackup,
   importWorkerEntries,
+  loadLocalStore,
   markEntriesExported,
   recalculateStockFromLedger,
   saveAppSettings,
@@ -27,6 +28,16 @@ import {
   setOwnerMessageStatus,
   voidStockMovement,
 } from "@/db/hardwarepro";
+import {
+  disableSqliteBackup,
+  enableSqliteBackup,
+  flushSqliteBackup,
+  getSqliteBackupStatus,
+  readSqliteBackup,
+  subscribeSqliteBackupStatus,
+  supportsSqliteFileBackup,
+  type SqliteBackupStatus,
+} from "@/db/sqlite-backup";
 import type { InventoryItem, StockMovement } from "@/db/types";
 import { generateCode128Value, renderBarcodeSvg } from "@/lib/barcode";
 import { exportCsv, exportExcel, exportPdf, shareOrDownloadPdf } from "@/lib/export-files";
@@ -603,6 +614,8 @@ export function SettingsScreen({ storagePersisted }: { storagePersisted: boolean
   const [alertLowStock, setAlertLowStock] = useState(data.settings.alertLowStock);
   const [alertOutOfStock, setAlertOutOfStock] = useState(data.settings.alertOutOfStock);
   const [alertLargeSale, setAlertLargeSale] = useState(data.settings.alertLargeSale);
+  const [sqliteStatus, setSqliteStatus] = useState<SqliteBackupStatus>(getSqliteBackupStatus());
+  useEffect(() => subscribeSqliteBackupStatus(setSqliteStatus), []);
   if (!user) return null;
   const actor = user;
   const backupDue = !data.settings.lastBackupAt || Date.now() - new Date(data.settings.lastBackupAt).getTime() > 7 * 24 * 60 * 60 * 1000;
@@ -653,6 +666,26 @@ export function SettingsScreen({ storagePersisted }: { storagePersisted: boolean
     await saveAppSettings({ ...data.settings, lastBackupAt: new Date().toISOString() }, actor);
     await refresh();
   }
+  async function chooseSqliteBackup() {
+    try {
+      await enableSqliteBackup(loadLocalStore);
+      toast.success("Automatic SQLite backup is enabled.");
+    } catch (caught) {
+      if (caught instanceof DOMException && caught.name === "AbortError") return;
+      toast.error(userFacingError(caught, "The SQLite backup could not be enabled."));
+    }
+  }
+  async function restoreSqliteBackup(file: File | undefined) {
+    if (!file) return;
+    try {
+      const backupFile = await readSqliteBackup(file);
+      await importLocalBackup(backupFile);
+      await refresh();
+      toast.success("SQLite backup restored successfully.");
+    } catch (caught) {
+      toast.error(userFacingError(caught, "The SQLite backup could not be restored."));
+    }
+  }
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Settings</h1>
@@ -684,6 +717,15 @@ export function SettingsScreen({ storagePersisted }: { storagePersisted: boolean
             }}
           />
         </Label>
+        <Label className="inline-flex h-9 cursor-pointer items-center rounded-md border px-3 text-sm">
+          Restore SQLite backup
+          <Input
+            type="file"
+            accept=".sqlite3,.sqlite,.db"
+            className="hidden"
+            onChange={(event) => void restoreSqliteBackup(event.target.files?.[0])}
+          />
+        </Label>
         <Button variant="outline" onClick={() => void recalculateStockFromLedger(actor).then((count) => { void refresh(); toast.success(`Recalculation complete. ${count} item(s) repaired.`); })}>
           Recalculate stock from ledger
         </Button>
@@ -694,6 +736,49 @@ export function SettingsScreen({ storagePersisted }: { storagePersisted: boolean
           Clear demonstration transactions
         </Button>
       </div>
+      <section className="space-y-2 rounded-xl border bg-card p-4">
+        <h2 className="font-semibold">Automatic SQLite backup</h2>
+        <p className="text-sm text-muted-foreground">
+          Keep a continuously updated SQLite copy in a folder you choose. This browser must remain allowed to write to the file.
+        </p>
+        {sqliteStatus.state === "error" ? (
+          <p role="alert" className="rounded-md border border-danger/40 bg-danger-muted px-3 py-2 text-sm text-danger">
+            Backup problem: {sqliteStatus.error}
+            {sqliteStatus.lastSavedAt ? ` Last successful save: ${format(new Date(sqliteStatus.lastSavedAt), "d MMM yyyy HH:mm:ss")}.` : ""}
+          </p>
+        ) : sqliteStatus.state === "saved" && sqliteStatus.lastSavedAt ? (
+          <p className="text-sm">File: {sqliteStatus.fileName}. Last saved {format(new Date(sqliteStatus.lastSavedAt), "d MMM yyyy HH:mm:ss")}.</p>
+        ) : sqliteStatus.state === "saving" ? (
+          <p role="status" className="text-sm">Saving {sqliteStatus.fileName ?? "SQLite backup"}...</p>
+        ) : sqliteStatus.state === "ready" ? (
+          <p className="text-sm">File: {sqliteStatus.fileName}. Waiting for the first successful save.</p>
+        ) : (
+          <p className="text-sm">No automatic SQLite file is connected.</p>
+        )}
+        {supportsSqliteFileBackup() ? (
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={() => void chooseSqliteBackup()}>
+              {sqliteStatus.enabled ? "Choose or reconnect SQLite file" : "Choose SQLite backup file"}
+            </Button>
+            {sqliteStatus.enabled ? (
+              <>
+                <Button type="button" variant="outline" onClick={() => void flushSqliteBackup().then(() => {
+                  const current = getSqliteBackupStatus();
+                  if (current.state === "error") toast.error(current.error ?? "SQLite backup failed.");
+                  else toast.success("SQLite backup saved.");
+                })}>
+                  Save backup now
+                </Button>
+                <Button type="button" variant="outline" onClick={() => void disableSqliteBackup().then(() => toast.success("Automatic SQLite backup disconnected."))}>
+                  Disconnect
+                </Button>
+              </>
+            ) : null}
+          </div>
+        ) : (
+          <p className="text-sm text-warning">This browser does not support direct local-file backups. Use Chrome or Edge on this device.</p>
+        )}
+      </section>
     </div>
   );
 }

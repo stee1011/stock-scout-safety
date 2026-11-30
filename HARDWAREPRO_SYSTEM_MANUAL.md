@@ -34,10 +34,10 @@ npm run preview
 HardwarePro seeds demonstration accounts and inventory the first time the local database
 is initialized.
 
-| Role | Username | Initial password | Behavior |
-|---|---|---|---|
-| Administrator | `admin` | `Admin@123` | Must change the password after the first sign-in |
-| Worker | `worker` | `Worker@123` | Usable immediately |
+| Role          | Username | Initial password | Behavior                                         |
+| ------------- | -------- | ---------------- | ------------------------------------------------ |
+| Administrator | `admin`  | `Admin@123`      | Must change the password after the first sign-in |
+| Worker        | `worker` | `Worker@123`     | Usable immediately                               |
 
 The administrator password policy requires at least eight characters and must include
 uppercase, lowercase, and numeric characters.
@@ -427,6 +427,32 @@ Backups use a versioned JSON format:
 ```
 
 Only a valid HardwarePro version 1 backup should be restored.
+
+### Automatic SQLite Backup
+
+Administrators can use **Settings → Automatic SQLite backup → Choose SQLite backup
+file** to select a `.sqlite3`, `.sqlite`, or `.db` file. The browser asks for permission
+to write to that file. HardwarePro writes the current data to it after every successful
+business-data change and attempts to flush pending work when the page is hidden or closed.
+
+The database contains `backup_meta` and one table per data collection. The `items` table
+stores one row per IndexedDB item with directly queryable columns such as `id`, `name`,
+`sku`, `quantity`, and `price`. The `price` and `cost_price` columns are integer minor
+currency units. A full JSON `payload` is also retained for reliable restore. Other
+collection tables store each record in a `payload` column. The backup includes password
+hashes and salts; protect the file like other sensitive business records.
+
+The Settings status shows when the file was last saved or whether permission or a write
+failed. If a permission error occurs, choose or reconnect the file in Settings. Use
+**Save backup now** to request an immediate update. The file can be restored using
+**Restore SQLite backup** in Settings.
+
+This feature requires a browser that supports the File System Access API, such as a
+current version of Chrome or Edge, and an HTTPS or localhost origin. The browser must
+be open and allowed to write. A sudden power loss or forced browser termination during
+a pending write may leave the last change out of the SQLite copy; check the displayed
+last-saved time. Keep a second copy, preferably on another drive, for protection against
+computer or disk failure.
 
 ### Restore
 

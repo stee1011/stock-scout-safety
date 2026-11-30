@@ -9,6 +9,7 @@ import {
   updateLocalPassword,
 } from "@/db/hardwarepro";
 import { attachSnapshotFlushListeners, latestSnapshot, restoreLatestSnapshot } from "@/db/snapshots";
+import { flushSqliteBackup, initializeSqliteBackup } from "@/db/sqlite-backup";
 import type { LocalStoreData, LocalUser } from "@/db/types";
 import { newSessionToken } from "@/lib/local-auth";
 
@@ -127,6 +128,7 @@ export function HardwareProProvider({ children }: { children: ReactNode }) {
       try {
         await initializeLocalStore();
         const currentData = await loadLocalStore();
+        await initializeSqliteBackup(loadLocalStore);
         if (!active) return;
         setData(currentData);
         setHasSnapshot(Boolean(await latestSnapshot()));
@@ -165,6 +167,14 @@ export function HardwareProProvider({ children }: { children: ReactNode }) {
   }, [data.settings.darkMode]);
 
   useEffect(() => attachSnapshotFlushListeners(), []);
+
+  useEffect(() => {
+    const flush = () => {
+      void flushSqliteBackup();
+    };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, []);
 
   useEffect(() => {
     if (!user) return;

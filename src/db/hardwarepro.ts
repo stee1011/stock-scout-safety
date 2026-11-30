@@ -5,6 +5,7 @@ import { hashPassword } from "@/lib/local-auth";
 import { lineTotalMinor, roundQuantity, toMinorUnits, weightedAverageCost } from "@/lib/money";
 import { ledgerQuantity } from "@/lib/reports";
 import { queueSnapshot, registerSnapshotLoader } from "@/db/snapshots";
+import { queueSqliteBackup } from "@/db/sqlite-backup";
 import type {
   AppSettings,
   BackupFile,
@@ -68,6 +69,7 @@ function getDatabase(): HardwareDatabase {
 
 function persistSnapshot(): void {
   queueSnapshot();
+  queueSqliteBackup();
 }
 
 function nowIso(): string {

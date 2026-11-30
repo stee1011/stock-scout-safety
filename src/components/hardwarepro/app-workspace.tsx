@@ -41,6 +41,7 @@ import { StockScreen } from "@/components/hardwarepro/stock-screen";
 import { useHardwarePro } from "@/components/hardwarepro-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { getSqliteBackupStatus, subscribeSqliteBackupStatus, type SqliteBackupStatus } from "@/db/sqlite-backup";
 import type { AppSection } from "@/db/types";
 import { canAccessSection } from "@/lib/local-auth";
 import { stockStatus } from "@/lib/reports";
@@ -78,6 +79,9 @@ export function AppWorkspace() {
   const [collapsed, setCollapsed] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const [unknownBarcode, setUnknownBarcode] = useState<string | undefined>(undefined);
+  const [backupStatus, setBackupStatus] = useState<SqliteBackupStatus>(getSqliteBackupStatus());
+
+  useEffect(() => subscribeSqliteBackupStatus(setBackupStatus), []);
 
   useEffect(() => {
     const on = () => setOnline(true);
@@ -155,6 +159,16 @@ export function AppWorkspace() {
       {!online ? (
         <div className="bg-slate-900 px-4 py-2 text-center text-sm text-white">
           You are offline. All features remain available and your data is saved on this device.
+        </div>
+      ) : null}
+      {user.role === "admin" && (!backupStatus.enabled || backupStatus.state === "error") ? (
+        <div role="alert" className="flex flex-wrap items-center justify-center gap-2 bg-warning-muted px-4 py-2 text-sm">
+          <span>
+            {backupStatus.state === "error"
+              ? `Automatic SQLite backup problem: ${backupStatus.error}`
+              : "Automatic SQLite backup is not configured."}
+          </span>
+          <Button size="sm" variant="outline" onClick={() => go("settings")}>Open Settings</Button>
         </div>
       ) : null}
       <div className={cn("flex", user.role === "admin" ? "min-h-screen" : "min-h-screen flex-col")}>
