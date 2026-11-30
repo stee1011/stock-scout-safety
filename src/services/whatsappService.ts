@@ -27,7 +27,8 @@ export function normalizeOwnerPhone(phone: string): string {
 }
 
 export function formatMovementMessage(movement: StockMovement, recordedBy: string): string {
-  const heading = movement.type === "in" ? "HARDWAREPRO - STOCK RECEIVED" : "HARDWAREPRO - STOCK ISSUED";
+  const heading =
+    movement.type === "in" ? "HARDWAREPRO - STOCK RECEIVED" : "HARDWAREPRO - STOCK ISSUED";
   const qty = `${roundQuantity(movement.quantity)}`;
   return [
     heading,
@@ -45,6 +46,7 @@ export function formatMovementMessage(movement: StockMovement, recordedBy: strin
 export function formatDailySummary(params: {
   receivedQty: number;
   soldQty: number;
+  salesValueLabel?: string;
   entries: number;
   workerName: string;
   dateLabel: string;
@@ -55,13 +57,17 @@ export function formatDailySummary(params: {
     `Recorded by: ${params.workerName}`,
     `Items received: ${roundQuantity(params.receivedQty)}`,
     `Items sold: ${roundQuantity(params.soldQty)}`,
+    params.salesValueLabel ? `Sales value: ${params.salesValueLabel}` : "",
     `Entries: ${params.entries}`,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 export function formatRestockRequest(items: InventoryItem[], workerName: string): string {
   const lines = items.map(
-    (item) => `- ${item.name}: on hand ${roundQuantity(item.quantity)} ${item.unit}, reorder ${item.reorderLevel}`,
+    (item) =>
+      `- ${item.name}: on hand ${roundQuantity(item.quantity)} ${item.unit}, reorder ${item.reorderLevel}`,
   );
   return ["HARDWAREPRO - RESTOCK REQUEST", `Requested by: ${workerName}`, ...lines].join("\n");
 }
@@ -121,6 +127,9 @@ export function formatLowStockAlert(item: InventoryItem, currency: string): stri
  * API call. Keep payloads identical to the templates above. Do not send from the browser
  * with a long-lived Cloud API token.
  */
-export async function sendViaBusinessApiPlaceholder(_phone: string, _message: string): Promise<never> {
+export async function sendViaBusinessApiPlaceholder(
+  _phone: string,
+  _message: string,
+): Promise<never> {
   throw new Error("WhatsApp Business Cloud API is not configured on this device.");
 }

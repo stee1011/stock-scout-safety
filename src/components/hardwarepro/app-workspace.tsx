@@ -19,7 +19,7 @@ import {
   FolderSync,
   MessageSquare,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { AccessDenied } from "@/components/hardwarepro/login-screen";
 import { DashboardScreen } from "@/components/hardwarepro/dashboard-screen";
@@ -41,7 +41,11 @@ import { StockScreen } from "@/components/hardwarepro/stock-screen";
 import { useHardwarePro } from "@/components/hardwarepro-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { getSqliteBackupStatus, subscribeSqliteBackupStatus, type SqliteBackupStatus } from "@/db/sqlite-backup";
+import {
+  getSqliteBackupStatus,
+  subscribeSqliteBackupStatus,
+  type SqliteBackupStatus,
+} from "@/db/sqlite-backup";
 import type { AppSection } from "@/db/types";
 import { canAccessSection } from "@/lib/local-auth";
 import { stockStatus } from "@/lib/reports";
@@ -76,10 +80,12 @@ export function AppWorkspace() {
   const { data, user, signOut, storagePersisted } = useHardwarePro();
   const [section, setSection] = useState<AppSection>("dashboard");
   const [itemId, setItemId] = useState<string | null>(null);
+  const [messageDraft, setMessageDraft] = useState<{ title: string; message: string } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const [unknownBarcode, setUnknownBarcode] = useState<string | undefined>(undefined);
   const [backupStatus, setBackupStatus] = useState<SqliteBackupStatus>(getSqliteBackupStatus());
+  const clearMessageDraft = useCallback(() => setMessageDraft(null), []);
 
   useEffect(() => subscribeSqliteBackupStatus(setBackupStatus), []);
 
@@ -105,6 +111,11 @@ export function AppWorkspace() {
     setItemId(null);
   }
 
+  function openItem(id: string) {
+    setItemId(id);
+    setSection("item");
+  }
+
   let body: ReactNode;
   if (!allowed) body = <AccessDenied onBack={() => go("dashboard")} />;
   else if (section === "item" && itemId) {
@@ -115,8 +126,18 @@ export function AppWorkspace() {
         onSection={(next) => go(next)}
       />
     );
-  } else if (section === "dashboard") body = <DashboardScreen />;
-  else if (section === "inventory") {
+  } else if (section === "dashboard") {
+    body = (
+      <DashboardScreen
+        onSection={go}
+        onOpenItem={openItem}
+        onDraftMessage={(title, message) => {
+          setMessageDraft({ title, message });
+          go("messages");
+        }}
+      />
+    );
+  } else if (section === "inventory") {
     body = (
       <InventoryScreen
         {...(unknownBarcode ? { prefillBarcode: unknownBarcode } : {})}
@@ -127,13 +148,24 @@ export function AppWorkspace() {
       />
     );
   } else if (section === "stock-in") {
-    body = <StockScreen type="in" onUnknownBarcode={(code) => { setUnknownBarcode(code); go("inventory"); }} />;
-  } else if (section === "stock-out") body = <StockScreen type="out" onUnknownBarcode={() => undefined} />;
-  else if (section === "adjustments") body = <StockScreen type="adjust" onUnknownBarcode={() => undefined} />;
+    body = (
+      <StockScreen
+        type="in"
+        onUnknownBarcode={(code) => {
+          setUnknownBarcode(code);
+          go("inventory");
+        }}
+      />
+    );
+  } else if (section === "stock-out")
+    body = <StockScreen type="out" onUnknownBarcode={() => undefined} />;
+  else if (section === "adjustments")
+    body = <StockScreen type="adjust" onUnknownBarcode={() => undefined} />;
   else if (section === "transactions") body = <TransactionsScreen />;
   else if (section === "reports") body = <ReportsScreen />;
-  else if (section === "messages") body = <MessagesScreen />;
-  else if (section === "notifications") body = <NotificationsScreen />;
+  else if (section === "messages") {
+    body = <MessagesScreen initialDraft={messageDraft} onDraftConsumed={clearMessageDraft} />;
+  } else if (section === "notifications") body = <NotificationsScreen />;
   else if (section === "labels") body = <LabelsScreen />;
   else if (section === "users") body = <UsersScreen />;
   else if (section === "audit") body = <AuditScreen />;
@@ -143,8 +175,7 @@ export function AppWorkspace() {
     body = (
       <ScanScreen
         onFound={(item) => {
-          setItemId(item.id);
-          setSection("item");
+          openItem(item.id);
         }}
         onUnknown={(code) => {
           setUnknownBarcode(code);
@@ -162,21 +193,40 @@ export function AppWorkspace() {
         </div>
       ) : null}
       {user.role === "admin" && (!backupStatus.enabled || backupStatus.state === "error") ? (
-        <div role="alert" className="flex flex-wrap items-center justify-center gap-2 bg-warning-muted px-4 py-2 text-sm">
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-center gap-2 bg-warning-muted px-4 py-2 text-sm"
+        >
           <span>
             {backupStatus.state === "error"
               ? `Automatic SQLite backup problem: ${backupStatus.error}`
               : "Automatic SQLite backup is not configured."}
           </span>
-          <Button size="sm" variant="outline" onClick={() => go("settings")}>Open Settings</Button>
+          <Button size="sm" variant="outline" onClick={() => go("settings")}>
+            Open Settings
+          </Button>
         </div>
       ) : null}
       <div className={cn("flex", user.role === "admin" ? "min-h-screen" : "min-h-screen flex-col")}>
         {user.role === "admin" ? (
-          <aside className={cn("no-print hidden shrink-0 bg-sidebar text-sidebar-foreground md:flex md:flex-col", collapsed ? "w-16" : "w-60")}>
+          <aside
+            className={cn(
+              "no-print hidden shrink-0 bg-sidebar text-sidebar-foreground md:flex md:flex-col",
+              collapsed ? "w-16" : "w-60",
+            )}
+          >
             <div className="flex items-center justify-between px-3 py-4">
-              {!collapsed ? <span className="font-semibold">HardwarePro</span> : <span className="text-xs">HP</span>}
-              <Button size="icon" variant="ghost" className="text-sidebar-foreground" onClick={() => setCollapsed((value) => !value)}>
+              {!collapsed ? (
+                <span className="font-semibold">HardwarePro</span>
+              ) : (
+                <span className="text-xs">HP</span>
+              )}
+              <Button
+                size="icon"
+                variant="ghost"
+                className="text-sidebar-foreground"
+                onClick={() => setCollapsed((value) => !value)}
+              >
                 <Menu className="h-4 w-4" />
               </Button>
             </div>
@@ -204,14 +254,27 @@ export function AppWorkspace() {
               <p className="text-xs text-muted-foreground">{user.displayName}</p>
             </div>
             <div className="flex items-center gap-2">
-              <Badge variant="secondary">{user.role === "admin" ? "Administrator" : "Worker"}</Badge>
-              {online ? <Wifi className="h-4 w-4 text-success" aria-label="Online" /> : <WifiOff className="h-4 w-4 text-danger" aria-label="Offline" />}
-              <Button size="icon" variant="outline" onClick={() => go(user.role === "admin" ? "notifications" : "messages")} aria-label="Notifications">
+              <Badge variant="secondary">
+                {user.role === "admin" ? "Administrator" : "Worker"}
+              </Badge>
+              {online ? (
+                <Wifi className="h-4 w-4 text-success" aria-label="Online" />
+              ) : (
+                <WifiOff className="h-4 w-4 text-danger" aria-label="Offline" />
+              )}
+              <Button
+                size="icon"
+                variant="outline"
+                onClick={() => go(user.role === "admin" ? "notifications" : "messages")}
+                aria-label="Notifications"
+              >
                 <Bell className="h-4 w-4" />
               </Button>
               {lowCount > 0 ? <Badge variant="destructive">{lowCount} low stock</Badge> : null}
               {pending > 0 ? <Badge>{pending} pending</Badge> : null}
-              <Button variant="outline" size="sm" onClick={signOut}>Sign out</Button>
+              <Button variant="outline" size="sm" onClick={signOut}>
+                Sign out
+              </Button>
             </div>
           </header>
           <main className="flex-1 px-4 py-5 pb-24 md:pb-6">
@@ -224,7 +287,10 @@ export function AppWorkspace() {
                 <button
                   key={item.id}
                   onClick={() => go(item.id)}
-                  className={cn("flex min-h-16 flex-col items-center justify-center gap-1 px-1 text-[11px]", section === item.id && "text-primary")}
+                  className={cn(
+                    "flex min-h-16 flex-col items-center justify-center gap-1 px-1 text-[11px]",
+                    section === item.id && "text-primary",
+                  )}
                 >
                   <item.icon className="h-5 w-5" />
                   {item.label}
@@ -234,7 +300,12 @@ export function AppWorkspace() {
           ) : (
             <nav className="no-print flex gap-2 overflow-x-auto border-t bg-card px-2 py-2 md:hidden">
               {ADMIN_NAV.map((item) => (
-                <Button key={item.id} size="sm" variant={section === item.id ? "default" : "outline"} onClick={() => go(item.id)}>
+                <Button
+                  key={item.id}
+                  size="sm"
+                  variant={section === item.id ? "default" : "outline"}
+                  onClick={() => go(item.id)}
+                >
                   {item.label}
                 </Button>
               ))}
