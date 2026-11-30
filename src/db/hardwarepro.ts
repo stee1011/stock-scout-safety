@@ -527,16 +527,17 @@ export async function exportLocalBackup(): Promise<BackupFile> {
 export async function importLocalBackup(value: unknown): Promise<void> {
   if (!value || typeof value !== "object") throw new Error("The backup file is not valid.");
   const backup = value as Partial<BackupFile>;
+  const data = backup.data;
   if (
     backup.app !== "HardwarePro" ||
     backup.version !== 1 ||
-    !backup.data ||
-    !Array.isArray(backup.data.items) ||
-    !Array.isArray(backup.data.users) ||
-    !Array.isArray(backup.data.movements) ||
-    !Array.isArray(backup.data.audit) ||
-    !Array.isArray(backup.data.messages) ||
-    !backup.data.settings
+    !data ||
+    !Array.isArray(data.items) ||
+    !Array.isArray(data.users) ||
+    !Array.isArray(data.movements) ||
+    !Array.isArray(data.audit) ||
+    !Array.isArray(data.messages) ||
+    !data.settings
   ) {
     throw new Error("This backup is not a valid HardwarePro backup.");
   }
@@ -551,12 +552,12 @@ export async function importLocalBackup(value: unknown): Promise<void> {
       db.settings.clear(),
     ]);
     await Promise.all([
-      db.items.bulkPut(backup.data.items),
-      db.users.bulkPut(backup.data.users),
-      db.movements.bulkPut(backup.data.movements),
-      db.audit.bulkPut(backup.data.audit),
-      db.messages.bulkPut(backup.data.messages),
-      db.settings.put(backup.data.settings),
+      db.items.bulkPut(data.items),
+      db.users.bulkPut(data.users),
+      db.movements.bulkPut(data.movements),
+      db.audit.bulkPut(data.audit),
+      db.messages.bulkPut(data.messages),
+      db.settings.put(data.settings),
     ]);
   });
 }

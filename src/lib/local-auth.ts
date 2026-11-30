@@ -17,17 +17,23 @@ function decodeBytes(value: string): Uint8Array {
   return bytes;
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
 export async function hashPassword(password: string): Promise<{ hash: string; salt: string }> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, [
     "deriveBits",
   ]);
   const derived = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", salt, iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
+    { name: "PBKDF2", salt: toArrayBuffer(saltBytes), iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
     key,
     256,
   );
-  return { hash: encodeBytes(new Uint8Array(derived)), salt: encodeBytes(salt) };
+  return { hash: encodeBytes(new Uint8Array(derived)), salt: encodeBytes(saltBytes) };
 }
 
 export async function verifyPassword(password: string, user: LocalUser): Promise<boolean> {
@@ -37,7 +43,7 @@ export async function verifyPassword(password: string, user: LocalUser): Promise
   const derived = await crypto.subtle.deriveBits(
     {
       name: "PBKDF2",
-      salt: decodeBytes(user.passwordSalt),
+      salt: toArrayBuffer(decodeBytes(user.passwordSalt)),
       iterations: PBKDF2_ITERATIONS,
       hash: "SHA-256",
     },
